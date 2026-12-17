@@ -7,6 +7,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="TyloveYu">
 <meta name="application-name" content="TyloveYu">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
 <title>TyloveYu 💞</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@500;600;700;800&family=DM+Mono:wght@400;500&family=Pacifico&display=swap" rel="stylesheet">
@@ -1512,6 +1514,7 @@ function settings() {
      <label>I am</label>${whoChips('me', S.me, false)}
      <label>Colour palette</label>${chips('th', Object.entries(THEMES).map(([k, [l, c]]) => [k, `<span class="swatch ${c ? '' : 'multi'}" ${c ? `style="background:${c}"` : ''}></span>${l}`]), S.theme || 'sections')}
      <button type="button" class="btn cream full" id="setpics" style="margin-bottom:12px">📷 Our character pictures</button>
+     <button type="button" class="btn cream full" id="setpush" style="margin-bottom:12px">🔔 Notifications</button>
      <button type="button" class="btn cream full" id="setsync" style="margin-bottom:14px">🔗 Sync our phones</button>`,
     el => {
       S.theme = chipVal(el, 'th');
@@ -1520,6 +1523,7 @@ function settings() {
       S.colA = chipVal(el, 'ca'); S.colB = chipVal(el, 'cb'); S.me = chipVal(el, 'me'); save(); render();
     });
   $('#setpics').onclick = e => { e.target.closest('.sheet-bg').remove(); pictures(); };
+  $('#setpush').onclick = e => { e.target.closest('.sheet-bg').remove(); pushSheet(); };
   $('#setsync').onclick = e => { e.target.closest('.sheet-bg').remove(); syncSheet(); };
 }
 const THEMES = {sections: ['Section colours', ''], strawberry: ['Strawberry', '#ffbccd'], peach: ['Peach', '#ffcbaa'], butter: ['Butter', '#ffe07a'], matcha: ['Matcha', '#c8dca0'], sky: ['Sky', '#b8d6ff'], lavender: ['Lavender', '#cdbdf8'], night: ['Cozy night', '#85507a']};
@@ -1662,6 +1666,8 @@ async function syncNow() {
     if (S.link !== link) return; /* disconnected or reset meanwhile */
     keys.forEach(k => { if (sent[k] === null) delete link.seen[k]; else link.seen[k] = sent[k]; });
     syncState = 'ok';
+    const fresh = batch.filter(c => c.kind === 'msgs' && !c.deleted && c.data.from === S.me && Date.now() - c.data.ts < 6e5);
+    if (fresh.length) notifyPartner(S.names[S.me] + ' sent you a note ' + String.fromCodePoint(0x1F48C), fresh[fresh.length - 1].data.text).catch(() => {});
     pics.forEach(c => { if (c.deleted) delete link.up[c.id]; else link.up[c.id] = 1; });
     if (busy()) { save(); return; } /* take the incoming changes next time */
     const now = flat(S);
@@ -1680,6 +1686,42 @@ async function syncNow() {
   } catch (e) {
     syncState = e.message === 'unknown code' ? 'That couple code no longer exists.' : 'Offline, will retry';
   } finally { syncing = false; }
+}
+
+/* ---------- notifications ---------- */
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+const canPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const keyBytes = k => Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function enablePush() {
+  if (!S.link) throw new Error('First connect this phone under Sync our phones.');
+  if (!window.PUSH_KEY || !canPush()) throw new Error('This browser cannot do notifications. On an iPhone, open TyloveYu from the home screen icon.');
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications were not allowed. You can allow them in the phone settings.');
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: keyBytes(window.PUSH_KEY)});
+  await rpc('save_push', {p_code: S.link.code, p_who: S.me, p_sub: sub.toJSON()});
+  S.pushOn = true; save();
+}
+async function notifyPartner(title, body) {
+  const r = await fetch(CLOUD.url.replace(/\/+$/, '') + '/functions/v1/notify', {method: 'POST', headers: {'Content-Type': 'application/json', apikey: CLOUD.key}, body: JSON.stringify({code: S.link.code, who: S.me, title, body})});
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(out.error || 'error ' + r.status);
+  return out;
+}
+function pushSheet() {
+  const el = sheet('Notifications 🔔', `<div class="muted" style="margin-bottom:12px">Get a notification when ${nm(S.me === 'a' ? 'b' : 'a')} sends you a note. Turn this on on each phone.</div>
+    <button class="btn full" id="pon" style="margin-bottom:10px">${S.pushOn ? 'Turn on again for this phone' : 'Notify me on this phone'}</button>
+    <button class="btn cream full" id="ptest" style="margin-bottom:10px">Send a test to ${nm(S.me === 'a' ? 'b' : 'a')}</button>
+    <div class="muted" id="pmsg2" style="margin-bottom:12px"></div>`, null);
+  const out = t => { el.querySelector('#pmsg2').textContent = t; };
+  el.querySelector('#pon').onclick = async () => { out('Working…'); try { await enablePush(); out('This phone is ready ✓'); } catch (e) { out(e.message); } };
+  el.querySelector('#ptest').onclick = async () => {
+    if (!S.link) return out('First connect this phone under Sync our phones.');
+    out('Sending…');
+    try {
+      const r = await notifyPartner('TyloveYu 💞', `Test from ${S.names[S.me]}`);
+      out(r.sent ? 'Sent ✓ Check the other phone.' : r.phones ? 'Could not deliver (' + r.errors.join(', ') + '). Turn notifications on again on the other phone.' : 'The other phone has not turned notifications on yet.');
+    } catch (e) { out('Could not send: ' + e.message); }
+  };
 }
 
 /* ---------- pairing ---------- */
